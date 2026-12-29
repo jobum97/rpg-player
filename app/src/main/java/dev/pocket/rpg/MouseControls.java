@@ -9,6 +9,7 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
 
 /** Optional touch-to-mouse conversion for plugins that listen to desktop events. */
 final class MouseControls implements View.OnTouchListener {
@@ -20,6 +21,9 @@ final class MouseControls implements View.OnTouchListener {
     private final TextView mode;
     private int button;
     private int pointer = -1;
+    private BooleanSupplier menuOpen = () -> false;
+    private boolean nativeGesture;
+    void setNativeMenu(BooleanSupplier menuOpen) { this.menuOpen = menuOpen; }
 
     MouseControls(Ui owner, SharedPreferences prefs, Consumer<String> send) {
         bar = new LinearLayout(owner);
@@ -82,6 +86,12 @@ final class MouseControls implements View.OnTouchListener {
     @Override public boolean onTouch(View view,MotionEvent event) {
         if (!active() || event.isFromSource(InputDevice.SOURCE_MOUSE)) return false;
         int action = event.getActionMasked();
+        // Keep a whole tap native even when it closes the menu on pointerdown.
+        if (action==MotionEvent.ACTION_DOWN) {
+            nativeGesture = button==0 && menuOpen.getAsBoolean();
+            if (nativeGesture) cancel();
+        }
+        if (nativeGesture) return false;
         if (action==MotionEvent.ACTION_CANCEL || view.getWidth()==0 || view.getHeight()==0) {
             cancel();
             return true;

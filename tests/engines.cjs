@@ -24,7 +24,7 @@ function stageLaunch(game, files) {
     for (const file of files) {
         const rel=path.relative(game.folder,file);
         if (path.isAbsolute(rel) || rel.startsWith("..") ||
-                !/^(?:(?:js|css|data|fonts|icon|audio|movies|img|effects)[\\/]|index\.html$|package\.json$)/i.test(rel) ||
+                !/^(?:(?:js|css|data|fonts|icon|audio|movies|img|effects)[\\/]|cheat[\\/].+\.(?:js|css)$|index\.html$|package\.json$)/i.test(rel) ||
                 /(?:^|[\\/])save[\\/]|\.(?:rpgsave|rmmzsave|exe|dll)$/i.test(rel)) continue;
         const dest = path.join(base,rel);
         fs.mkdirSync(path.dirname(dest),{recursive:true});
@@ -96,11 +96,12 @@ function mockHost(www, simulateEffectFailure, web) {
     const key = p => clean(p).normalize("NFC").toLowerCase();
     window.PocketHost = {
         desktop: () => true, exitGame() {},
+        menuVisible(visible) { (window.__menuStates ||= []).push(visible); },
         io(op, name, value) {
             const p = key(name);
             const save = k => k === "save" || k.startsWith("save/");
             const writable = k => k !== "save" && (save(k) ||
-                /\.(json|txt|log|ini|csv|dat|sav|rpgsave|rmmzsave|png|jpg|jpeg|webp|bak|tmp)$/.test(k));
+                    /\.(json(?:\.unfinished)?|txt|log|ini|csv|dat|sav|rpgsave|rmmzsave|png|jpg|jpeg|webp|bak|tmp)$/.test(k));
             function addDirs(dir) {
                 while (dir) {
                     dirs.add(dir);
@@ -227,7 +228,10 @@ async function test(browser, game, stream) {
     const folder = fixture ? path.resolve(__dirname,"../.local",fixture,"Check" + id) : game.folder;
     const www = path.basename(folder).toLowerCase() === "www" && !fs.existsSync(path.join(folder, "www"));
     const packageDir = path.basename(folder).toLowerCase()==="package.nw" && !fs.existsSync(path.join(folder,"package.nw"));
-    const legacy = process.argv.includes("--legacy-ua");
+    const legacySyntax = process.argv.includes("--legacy-syntax");
+    const legacy = legacySyntax || process.argv.includes("--legacy-ua");
+    const parser = legacySyntax && require("../.local/js-checks/node_modules/acorn");
+    const rejected = new Set(), retried = new Set();
     const webPlatform = legacy ? "Android 9; wv" : "Android 14; wv";
     const webChrome = legacy ? "69.0.3497.100" : "125.0.0.0";
     const ctx = await browser.newContext({viewport: {width: 900, height: 430}, hasTouch: true,
@@ -277,6 +281,8 @@ async function test(browser, game, stream) {
         try {
             const url = new URL(route.request().url());
             if (url.origin !== origin) return await route.abort();
+            if (legacySyntax && url.pathname === "/__pocket__/babel.min.js")
+                return await route.fulfill({path:path.join(__dirname,"../app/build/generated/legacyAssets/babel/babel.min.js")});
             const probe = !web && url.pathname === "/__fs_probe";
             let file = probe ? url.searchParams.get("name") : decodeURIComponent(url.pathname).replace(/^\/+/, "");
             if (www && !probe) file = file.replace(/^www\//i,"");
@@ -312,12 +318,28 @@ async function test(browser, game, stream) {
                 return await route.fulfill({json:{data}});
             }
             if (/^index.html$/i.test(rel)) {
-                const script = "<script>(" + mockHost.toString() + ")(" + www + "," + failEffects + "," + web + ");\n" + runtime + "</script>";
+                const shim = legacySyntax ? "const NativeFunction=Function;window.Function=new Proxy(Function,{apply(t,o,a){" +
+                    "if(a.length===1 && a[0].startsWith('/*es2018*/')) throw new SyntaxError();return Reflect.apply(t,o,a);}});" : "";
+                const script = "<script>(" + mockHost.toString() + ")(" + www + "," + failEffects + "," + web + ");\n" + shim + runtime +
+                    (legacySyntax ? ";window.Function=NativeFunction;" : "") + "</script>";
                 return await route.fulfill({contentType:"text/html; charset=utf-8",
                     headers:{"Content-Security-Policy":"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'; worker-src 'self' blob:"},
                     body:read(target).replace(/<head[^>]*>/i, m => m + script)});
             }
             if (route.request().method() === "HEAD") return await route.fulfill({status:200,body:""});
+            if (legacySyntax && /^\/(?:js\/.+|cheat\/cheat)\.js$/i.test(url.pathname)) {
+                const src=read(target);
+                if (route.request().resourceType()==="script") {
+                    try { parser.parse(src,{ecmaVersion:2018}); }
+                    catch {
+                        rejected.add(url.href);
+                        return await route.fulfill({contentType:"application/javascript",body:"=;"});
+                    }
+                } else if (rejected.has(url.href)) {
+                    retried.add(url.href);
+                    return await route.fulfill({contentType:"application/javascript",body:"/*es2018*/"+src});
+                }
+            }
             if (fs.statSync(target).size > (8 << 20)) return await stream.send(route, target);
             await route.fulfill({path:target});
         } catch {
@@ -691,6 +713,48 @@ async function test(browser, game, stream) {
             (SceneManager._sceneStarted || SceneManager._scene.isStarted?.()) &&
             $gameMap.mapId() > 0, null, {timeout:35000, polling:200});
         if (process.argv.includes("--map-controls")) await checkControls("map");
+        if (process.argv.includes("--overlay-check")) {
+            phase = "Ctrl+C menu";
+            const toggle = () => page.evaluate(() => {
+                pocketKey(17,true); pocketKey(67,true); pocketKey(67,false); pocketKey(17,false);
+            });
+            await toggle();
+            const panel = page.locator("#cheat-root .cheat-window");
+            await panel.waitFor({state:"visible",timeout:5000});
+            await page.waitForTimeout(550);
+            const nav=panel.locator("button.navigation-item");
+            await nav.nth(1).tap({timeout:3000});
+            await page.waitForTimeout(350);
+            await nav.first().tap({timeout:3000});
+            await page.waitForTimeout(350);
+            for (let i=0;i<2;i++) {
+                await panel.locator("button.navigation-toggle").tap({timeout:3000});
+                await page.waitForTimeout(450);
+            }
+            const field=panel.locator(".field-input:visible").first();
+            await field.tap({timeout:3000});
+            if (!await field.evaluate(n=>document.activeElement===n)) throw Error("Missing field focus");
+            const palette=panel.locator(".palette-input").first();
+            await palette.tap({timeout:3000});
+            if (!await palette.evaluate(n=>document.activeElement===n)) throw Error("Missing search focus");
+            await page.keyboard.insertText("입력검사");
+            if (!await palette.evaluate(n=>n.value.includes("입력검사"))) throw Error("Input not accepted");
+            await palette.fill("");
+            await page.keyboard.press("Escape");
+            await page.evaluate(()=>document.activeElement.blur());
+            if (await panel.isVisible()) await toggle();
+            await panel.waitFor({state:"hidden",timeout:4000});
+            if (!await page.evaluate(()=>window.__menuStates.join(",")==="true,false"))
+                throw Error("Native touch mode was not restored");
+            const stored=await page.evaluate(()=>{
+                const files=new Map(window.__testExport().files);
+                const name="www/cheat-settings/kv-storage.json";
+                if (files.has(name+".unfinished") || !files.has(name)) return false;
+                return !!JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(files.get(name)),c=>c.charCodeAt(0))));
+            });
+            if (!stored || diagnostics.has("file-access")) throw Error("Overlay settings write failed");
+            console.log("Overlay",id,"PASS touch, focus, Korean text, settings and close");
+        }
         if (checkNameBox) {
             // Popup plugins route this method through the owning message
             // window. Use the actual map window, never call its prototype.
@@ -768,6 +832,11 @@ async function test(browser, game, stream) {
                 return "ok";
             },savedState);
             if (result !== "ok") throw new Error(result);
+        }
+        if (legacySyntax) {
+            console.log("Legacy syntax",id,rejected.size,retried.size);
+            if (!rejected.size || retried.size!==rejected.size || diagnostics.has("syntax"))
+                throw Error("Missing legacy fallback");
         }
         if (launchFiles) stageLaunch(game,launchFiles);
         console.log(id, version, count, "OK", failEffects ? "simulated failure " + phase : phase,

@@ -225,6 +225,13 @@ public class AndroidPlayerTest {
             mouse.enable(true);
             assertTrue(new MouseControls(owner,prefs,sent::add).active());
             assertFalse(sendTouch(mouse,surface,MotionEvent.ACTION_DOWN,InputDevice.SOURCE_MOUSE));
+            GameBridge bridge = new GameBridge(tree,saves,true,()->{});
+            mouse.setNativeMenu(bridge::menuOpen);
+            bridge.menuVisible(true);
+            assertFalse(sendTouch(mouse,surface,MotionEvent.ACTION_DOWN,touch));
+            bridge.menuVisible(false);
+            assertFalse(sendTouch(mouse,surface,MotionEvent.ACTION_MOVE,touch));
+            assertFalse(sendTouch(mouse,surface,MotionEvent.ACTION_UP,touch));
             assertTrue(sent.isEmpty());
             assertTrue(sendTouch(mouse,surface,MotionEvent.ACTION_DOWN,touch));
             assertTrue(sendTouch(mouse,surface,MotionEvent.ACTION_MOVE,touch));
@@ -513,6 +520,37 @@ public class AndroidPlayerTest {
                 return range == null ? Collections.emptyMap() : Collections.singletonMap("range",range);
             }
         };
+    }
+
+    @Test public void jsonSettingsCanBeReplacedThroughUnfinishedFile() throws Exception {
+        String path = "./www/cheat-settings/kv-storage.json";
+        String staging = path + ".unfinished";
+        put("www/cheat-settings/kv-storage.json","original");
+        GameBridge bridge = new GameBridge(tree,saves,true,()->{});
+        for (String payload : new String[]{"e30=","eyJhIjoxfQ=="}) {
+            assertTrue(new JSONObject(bridge.io("write",staging,payload)).getBoolean("data"));
+            assertTrue(new JSONObject(bridge.io("rename",staging,path)).getBoolean("data"));
+            assertFalse(new JSONObject(bridge.io("exists",staging,"")).getBoolean("data"));
+            GameBridge next = new GameBridge(tree,saves,true,()->{});
+            assertEquals(payload,new JSONObject(next.io("read",path,"")).getString("data"));
+        }
+        assertEquals("original",tree.find("www/cheat-settings/kv-storage.json").text(64));
+        for (String blocked : new String[]{"a.js.unfinished","a.unfinished","a.json.unfinished.js"})
+            assertEquals("EACCES",new JSONObject(bridge.io("write",blocked,"e30=")).getString("error"));
+    }
+
+    @Test public void legacyCompilerComesOnlyFromAppAssets() throws Exception {
+        put("__pocket__/babel.min.js","game copy");
+        try (var controller = Robolectric.buildActivity(PlayerActivity.class)) {
+            GameClient client = new GameClient(controller.get(),tree,saves,HOST,"");
+            String path = "/__pocket__/babel.min.js";
+            assertEquals(403,client.shouldInterceptRequest(null,request("https://other.invalid"+path,null)).getStatusCode());
+            WebResourceResponse js = client.shouldInterceptRequest(null,request("https://"+HOST+path,null));
+            assertEquals(200,js.getStatusCode());
+            assertEquals("application/javascript",js.getMimeType());
+            byte[] expected = Paths.read(RuntimeEnvironment.getApplication().getAssets().open("babel/babel.min.js"),4<<20);
+            assertArrayEquals(expected,Paths.read(js.getData(),4<<20));
+        }
     }
 
     @Test public void mediaFallbackHonorsOriginalAndKeepsEngineFormatsSeparate() throws Exception {

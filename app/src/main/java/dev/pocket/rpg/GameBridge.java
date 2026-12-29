@@ -15,6 +15,8 @@ final class GameBridge {
     private final boolean desktop;
     private final boolean desktopGraphics;
     private final Runnable exit;
+    private volatile boolean menuOpen;
+    private Runnable menuChanged = () -> {};
 
     GameBridge(GameTree game, Saves saves, boolean desktop, Runnable exit) {
         this(game, saves, desktop, false, exit);
@@ -31,6 +33,13 @@ final class GameBridge {
     @JavascriptInterface public boolean desktop() { return desktop; }
     @JavascriptInterface public boolean preferDesktopGraphics() { return desktopGraphics; }
     @JavascriptInterface public void exitGame() { exit.run(); }
+    void onMenuChanged(Runnable listener) { menuChanged = listener; }
+    @JavascriptInterface public void menuVisible(boolean visible) {
+        if (menuOpen == visible) return;
+        menuOpen = visible;
+        menuChanged.run();
+    }
+    boolean menuOpen() { return menuOpen; }
 
     @JavascriptInterface public String io(String op, String name, String value) {
         if (!desktop) return "{\"error\":\"EACCES\"}";

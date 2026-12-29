@@ -14,6 +14,12 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -78,14 +84,32 @@ public final class DeviceChecks extends Instrumentation {
             report(fixture + " WebView " + WebView.getCurrentWebViewPackage().versionName);
             boolean media = "yes".equals(args.getString("media"));
             boolean storage = "yes".equals(args.getString("storage"));
-            if (storage || "yes".equals(args.getString("web"))) {
-                if (!storage && !media && !"yes".equals(args.getString("effects")))
+            boolean overlay = "yes".equals(args.getString("overlay"));
+            if ("yes".equals(args.getString("syntax"))) {
+                phase = "legacy syntax";
+                activity = startActivitySync(new Intent(open));
+                syntaxCheck();
+                result.putString("stream",fixture + " PASS legacy plugin execution and load order\n");
+                status = Activity.RESULT_OK;
+                return;
+            }
+            if (overlay || storage || "yes".equals(args.getString("web"))) {
+                if (!overlay && !storage && !media && !"yes".equals(args.getString("effects")))
                     throw new AssertionError("Web check requires storage, media or effects fixture");
                 controls = context.getSharedPreferences("controls-" + game.getString("id"),0);
                 desktop = controls.getBoolean("desktop",true);
                 mouse = controls.getBoolean("mouse",false);
-                controls.edit().putBoolean("desktop",false).putBoolean("mouse",storage).commit();
+                controls.edit().putBoolean("desktop",false).putBoolean("mouse",storage || overlay).commit();
                 report("Web mode");
+            }
+            if (overlay) {
+                phase = "menu setup";
+                activity = startActivitySync(new Intent(open));
+                waitFor("window.__storageCheck==='ready' && !!window.TouchInput",120000);
+                menuInput();
+                status = Activity.RESULT_OK;
+                result.putString("stream",fixture + " PASS native tap, Korean input and mouse restoration\n");
+                return;
             }
             if (storage) {
                 phase = "web storage setup";
@@ -211,6 +235,103 @@ public final class DeviceChecks extends Instrumentation {
             SystemClock.sleep(500);
         }
         throw new AssertionError("Web storage not ready");
+    }
+    // Use a registered engine fixture. Only the two artificial plugins are
+    // supplied by this test. The actual player loads the compiler and engine.
+    private void syntaxCheck() throws Exception {
+        long end = SystemClock.elapsedRealtime()+240000;
+        while (!"true".equals(eval("!!window.Utils && !!window.StorageManager && document.readyState==='complete'"))) {
+            if (SystemClock.elapsedRealtime()>end) throw new AssertionError("Engine unavailable");
+            SystemClock.sleep(1000);
+        }
+        report("Engine ready");
+        AtomicInteger loads = new AtomicInteger();
+        runOnMainSync(() -> {
+            WebView web = (WebView)find(activity.getWindow().getDecorView(),true);
+            WebViewClient client = web.getWebViewClient();
+            web.setWebViewClient(new WebViewClient() {
+                @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request) {
+                    String path = request.getUrl().getPath();
+                    String js;
+                    if ("/js/plugins/probe1.js".equals(path)) {
+                        js = "const __settings={};__settings.x ??= 4;" +
+                            "window.__first=document.currentScript.src.endsWith('/probe1.js') && __settings?.x===4;";
+                    } else if ("/js/plugins/probe2.js".equals(path)) {
+                        js = "window.__second=__settings?.x;window.__second ||= -1;";
+                    } else {
+                        if ("/__pocket__/babel.min.js".equals(path)) loads.incrementAndGet();
+                        return client.shouldInterceptRequest(view,request);
+                    }
+                    return new WebResourceResponse("application/javascript","UTF-8",
+                        new ByteArrayInputStream(js.getBytes(StandardCharsets.UTF_8)));
+                }
+            });
+        });
+        check("(function(){try{Function('var x;x ??= 4');return false;}catch(e){return e instanceof SyntaxError;}})()");
+        long start = SystemClock.elapsedRealtime();
+        eval("window.__stage='loading';[1,2].forEach(function(i){var s=document.createElement('script');" +
+            "s.async=false;s.src='/js/plugins/probe'+i+'.js';s.onerror=function(){__stage='error';};" +
+            "s.onload=function(){if(i===1)__stage=window.__first?'one':'invalid';" +
+            "else __stage=__stage==='one' && window.__second===4?'pass':'invalid';};document.body.appendChild(s);});void 0");
+        while (SystemClock.elapsedRealtime()-start<240000) {
+            String state=eval("window.__stage");
+            if ("\"pass\"".equals(state)) {
+                report("Compiler requests " + loads.get() + " elapsed ms " + (SystemClock.elapsedRealtime()-start));
+                if (loads.get()!=1) throw new AssertionError("Expected one compiler request");
+                return;
+            }
+            if (!"\"loading\"".equals(state) && !"\"one\"".equals(state))
+                throw new AssertionError(state + " compiler loads " + loads.get());
+            SystemClock.sleep(300);
+        }
+        throw new AssertionError("Plugin load timeout");
+    }
+    private void menuInput() throws Exception {
+        phase = "menu open";
+        check("TouchInput.initialize();window.__panel=document.createElement('div');__panel.id='cheat-root';" +
+            "__panel.innerHTML='<div class=cheat-window><input id=probeInput style=\"position:fixed;inset:0;top:40%;left:25%;width:50%;height:20%;z-index:99999;font-size:24px\"></div>';" +
+            "document.body.appendChild(__panel);true");
+        waitFor("document.getElementById('probeInput').offsetWidth>0");
+        SystemClock.sleep(800);
+        phase = "menu tap";
+        runOnMainSync(() -> {
+            View view=find(activity.getWindow().getDecorView(),true);
+            long start=SystemClock.uptimeMillis();
+            for (int a:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}) {
+                MotionEvent e=MotionEvent.obtain(start,SystemClock.uptimeMillis(),a,view.getWidth()/2f,view.getHeight()/2f,0);
+                e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                view.dispatchTouchEvent(e);
+                e.recycle();
+            }
+        });
+        waitFor("document.activeElement.id==='probeInput'");
+        report("Field focused");
+        phase="input connection";
+        SystemClock.sleep(1400);
+        AtomicInteger connected = new AtomicInteger();
+        runOnMainSync(() -> {
+            WebView web=(WebView)find(activity.getWindow().getDecorView(),true);
+            android.view.inputmethod.InputConnection input=web.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+            if (input!=null && input.commitText("한글",1)) connected.set(1);
+        });
+        if (connected.get()==0) throw new AssertionError("No editable input connection");
+        waitFor("document.activeElement.value==='한글'");
+        report("Korean input committed");
+        phase="close and restore";
+        check("document.activeElement.blur();__panel.remove();true");
+        SystemClock.sleep(1500);
+        drag();
+    }
+    private void waitFor(String test) throws Exception {
+        waitFor(test,30000);
+    }
+    private void waitFor(String test,long timeout) throws Exception {
+        long until=SystemClock.elapsedRealtime()+timeout;
+        do {
+            if ("true".equals(eval(test))) return;
+            SystemClock.sleep(400);
+        } while (SystemClock.elapsedRealtime()<until);
+        throw new AssertionError(test);
     }
     private void drag() throws Exception {
         long start = SystemClock.uptimeMillis();

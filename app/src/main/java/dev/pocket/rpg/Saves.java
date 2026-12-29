@@ -214,7 +214,7 @@ final class Saves {
         String p = Paths.clean(path);
         if (isSave(p)) return file(p);
         if (p.isEmpty() || (!directory && !Paths.key(p).matches(
-                ".+\\.(json|txt|log|ini|csv|dat|sav|rpgsave|rmmzsave|png|jpg|jpeg|webp|bak|tmp)"))) {
+                ".+\\.(json(?:\\.unfinished)?|txt|log|ini|csv|dat|sav|rpgsave|rmmzsave|png|jpg|jpeg|webp|bak|tmp)"))) {
             throw new IOException("EACCES");
         }
         return resolve(data, p);

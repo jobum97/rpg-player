@@ -19,6 +19,12 @@ JDK 17 또는 21, Android SDK 35와 빌드 도구가 필요합니다. Android St
 
 기존 배포본을 업데이트하려면 동일한 서명 키가 필요합니다. `.local/signing`은 Git에서 제외됩니다. 비밀번호는 Windows DPAPI로 보호되므로 다른 PC에서 폴더 복사만으로 복구할 수 없습니다. 배포자는 PKCS#12 키와 비밀번호를 별도의 안전한 위치에 백업해야 합니다.
 
+### 버전 업데이트와 GitHub 배포
+
+버전을 올릴 때는 `app/build.gradle`의 `versionCode`와 `versionName`을 함께 올리고 `docs/releases/v버전.md`를 작성합니다. 검토한 소스와 릴리스 노트를 main에 커밋한 뒤 기존 서명 키가 있는 Windows PC에서 `.\publish.ps1`을 실행합니다. Git과 GitHub CLI에 저장소 쓰기 권한이 필요합니다.
+
+이 명령은 검사와 서명 후 main과 버전 태그를 함께 푸시합니다. 최신 GitHub Release에 APK와 SHA-256 파일을 올리고 두 파일을 다시 내려받아 비교합니다. `-Offline`은 Gradle 의존성을 캐시에서 읽게 합니다. GitHub 접속에는 인터넷이 필요합니다. 로컬 빌드 명령 `.\release.ps1`만으로는 게시되지 않습니다.
+
 ## 호환 처리
 
 게임 폴더를 등록하면 선택한 위치, `www`, `package.nw`, `package.nw/www` 순서로 검사합니다. `Game.exe`의 유무와 관계없이 실행 스크립트와 엔진 코드를 대조합니다. 압축 파일 형태의 `package.nw`는 직접 열 수 없습니다. 원본 경로가 같은 경우 직접 선택한 폴더와 상위 폴더에서 찾은 게임은 같은 저장 위치를 사용합니다.
@@ -40,6 +46,23 @@ HTML에서 실행하는 일반 스크립트에는 CommonJS 전용 `module`과 �
 모바일 그래픽에서는 성능이 느린 WebGL 장치도 허용합니다. WebView 69 이하에서는 MZ의 Effekseer 초기화 오류를 보정하고 버퍼 크기를 줄이므로 대량의 입자 효과가 잘릴 수 있습니다. 효과 초기화에 실패하고 WebGL 화면은 정상이라면 경고를 띄운 뒤 해당 효과 없이 게임을 계속합니다. 효과가 필수인 게임은 정상적으로 보이지 않을 수 있습니다.
 
 **웹 모드에서 저장할 때** 일부 MV 게임이 전각 공백 뒤의 제목을 생략하는 문제를 보정합니다. 새로 기록하는 슬롯에 적용하며 기존 슬롯을 일괄 수정하지 않습니다. MZ에서는 저장 목록 기록까지 기다리며, 초기 버전의 저장 순서 오류도 보정합니다. 게임의 저장 완료 표시를 확인하고 종료하세요.
+
+### Ctrl+C 메뉴 검사
+
+`node tests/engines.cjs "D:\Games" --all --ids=MZ73 --overlay-check --reopen --diagnostics`에서 ID를 해당 메뉴가 있는 MZ 표본으로 지정하세요. 이 검사는 게임에 포함된 메뉴를 열고 탭 전환과 접기, 일반 입력창 포커스, 검색란 한글 입력, 메뉴 종료와 설정 JSON 저장을 확인합니다. 메뉴가 열리면 왼쪽 마우스 변환을 잠시 중지하고 터치를 WebView로 전달합니다. `.json.unfinished` 파일은 게임별 앱 내부 공간에만 쓸 수 있습니다.
+
+### 구형 WebView 문법 검사
+
+Gradle은 Maven Central의 `babel__standalone:7.28.6`에서 변환기와 MIT 라이선스를 APK에 포함합니다. 게임 실행 중 외부 다운로드는 없습니다. Chrome 버전이 85 미만이면 같은 게임의 `js/` 아래 일반 스크립트에서 발생한 문법 오류를 확인합니다. 원문을 다시 파싱해 문법 오류가 재현될 때만 Babel을 불러옵니다. 실행 도중 직접 던진 예외, 무결성 속성이 있는 스크립트, 모듈 스크립트는 다시 실행하지 않습니다. 변환 결과는 메모리에만 존재하며 시작 시간이 늘어날 수 있습니다.
+
+아래는 로컬 검증용 예시입니다. 프로젝트를 빌드한 후 실행하세요. MZ73은 로컬 컬렉션에서 확인한 예시 ID입니다. `--legacy-syntax`는 Acorn이 ES2018로 읽지 못한 파일의 첫 스크립트 요청에 문법 오류를 발생시켜 Chromium에서 복구 경로를 검사합니다. 실제 구형 WebView의 성능과 API 지원 여부는 별도 확인이 필요합니다.
+
+```powershell
+npm install --prefix .local/js-checks --ignore-scripts --no-save acorn@8.15.0
+node tests/engines.cjs "D:\Games" --all --ids=MZ73 --legacy-syntax --plugin-check --controls --map-controls --tap --reopen --diagnostics
+```
+
+`tests/legacy.cjs`는 별도 구형 V8 환경(Node 10)에서 변환기를 실행할 수 있는지 검사합니다. 인자로 검증된 게임의 `index.html`이 있는 폴더를 지정하면 그 안의 엔진과 플러그인 코드를 실행하지 않고 컴파일만 확인합니다.
 
 ## Chromium으로 게임 검사
 
@@ -102,6 +125,16 @@ adb -s emulator-5554 shell am instrument -w -e pick yes -e fixture CheckMZ73 -e 
 ### 에뮬레이터 웹 저장 검사
 
 기존 게임이 없는 일회용 에뮬레이터에서만 실행하세요. `node tests/prepare-storage.cjs "D:\Games" MV21,MZ57`로 선택한 엔진과 합성 저장 데이터 검사를 준비합니다. 위와 같은 방식으로 `.local/storage-probes/CheckMV21` 등의 폴더를 전송하고 해당 폴더명을 `-e fixture`로 지정하면서 `-e storage yes`를 추가합니다. 이 검사는 임시로 웹 모드와 마우스를 켜며 마우스 드래그, 짧은 Enter 입력, 슬롯 저장과 덮어쓰기 후 각각 새 WebView에서 목록과 데이터를 검사합니다. 테스트 데이터 전용이므로 처음에 1번 슬롯이 비어 있어야 합니다.
+
+### 구형 Android에서 플러그인 로딩 검사
+
+위 웹 저장 검사에 사용한 MZ 엔진 폴더를 별도 검사 앱에 등록한 뒤 다음 명령을 실행합니다. 예시에서는 `-PisolatedPlayerTests`로 빌드한 두 APK를 설치하고 `CheckMZ57`을 등록했습니다. 저장 검사와 별도로 실행하며 세이브 슬롯에 쓰지 않습니다.
+
+```powershell
+adb -s emulator-5554 shell am instrument -w -e fixture CheckMZ57 -e syntax yes dev.pocket.rpg.probe.test/dev.pocket.rpg.DeviceChecks
+```
+
+이 검사는 `??=` 문법을 지원하지 않는 WebView 전용입니다. 엔진 로드 후 검사 앱이 두 개의 합성 플러그인 요청에만 응답합니다. 변환기 요청은 실제 플레이어가 처리합니다. 원래 스크립트 경로, 최상위 상수 공유, 로딩 순서, 변환기 요청 횟수를 확인합니다. 출력 시간에는 에뮬레이터의 대기 시간과 검사 코드 실행 시간도 포함됩니다.
 
 ### 에뮬레이터 미디어 검사
 

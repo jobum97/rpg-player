@@ -1,6 +1,17 @@
 plugins {
     id 'com.android.application' version '8.6.1'
 }
+configurations {
+    scriptCompiler { transitive = false }
+}
+def legacyAssets = tasks.register('prepareLegacyAssets', Sync) {
+    from({ zipTree(configurations.scriptCompiler.singleFile) }) {
+        include '**/babel.min.js', '**/LICENSE'
+        eachFile { path = "babel/$name" }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir('generated/legacyAssets')
+}
 android {
     namespace 'dev.pocket.rpg'
     compileSdk 35
@@ -12,8 +23,8 @@ android {
         applicationId 'dev.pocket.rpg'
         minSdk 26
         targetSdk 35
-        versionCode 11
-        versionName '0.2.9'
+        versionCode 13
+        versionName '0.2.11'
         testInstrumentationRunner 'dev.pocket.rpg.DeviceChecks'
     }
     buildTypes {
@@ -29,8 +40,11 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     testOptions.unitTests.includeAndroidResources = true
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/legacyAssets'))
 }
+tasks.named('preBuild') { dependsOn legacyAssets }
 dependencies {
+    scriptCompiler 'org.webjars.npm:babel__standalone:7.28.6'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
 }

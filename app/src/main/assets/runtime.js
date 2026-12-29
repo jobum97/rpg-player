@@ -4,6 +4,65 @@
     if (typeof window.globalThis === "undefined") Object.defineProperty(window,"globalThis",{
         value:window, writable:true, configurable:true
     });
+    // Some Windows exports use newer syntax than the installed WebView.
+    // Retry a classic script only if the original source cannot even parse.
+    const chromeVersion = /Chrome\/(\d+)/.exec(window.navigator && window.navigator.userAgent);
+    if (chromeVersion && Number(chromeVersion[1]) < 85) {
+        if (!Object.fromEntries) Object.defineProperty(Object,"fromEntries",{
+            configurable:true, writable:true, value(iterable) {
+                const obj = {};
+                for (const entry of iterable) {
+                    if (Object(entry) !== entry) throw new TypeError("Expected entry");
+                    Object.defineProperty(obj,entry[0],{value:entry[1],writable:true,enumerable:true,configurable:true});
+                }
+                return obj;
+            }
+        });
+        let compiler;
+        const Script = Function;
+        const readScript = url => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET",url,false);
+            xhr.send();
+            if (xhr.status !== 200) throw new Error("Script unavailable");
+            return xhr.responseText;
+        };
+        window.addEventListener("error", event => {
+            if (!(event.error instanceof SyntaxError) || !event.filename || !event.isTrusted) return;
+            try {
+                const url = new URL(event.filename);
+                if (url.origin !== location.origin || !/^\/(?:js\/.+|cheat\/cheat)\.js$/i.test(url.pathname)) return;
+                const original = Array.from(document.scripts).find(s => s.src === url.href);
+                if (!original || original.type === "module" || original.integrity) return;
+                const source = readScript(url.href);
+                if (source.length > 4 * 1024 * 1024) return;
+                try { Script(source); return; }
+                catch (e) { if (!(e instanceof SyntaxError)) return; }
+                if (!compiler) {
+                    const api = {};
+                    Script("exports","module","window","require","process",
+                        readScript("/__pocket__/babel.min.js"))(api,{exports:api});
+                    compiler = api;
+                }
+                const code = compiler.transform(source,{
+                    sourceType:"script", compact:true, comments:false, retainLines:true,
+                    plugins:["transform-optional-chaining","transform-nullish-coalescing-operator",
+                        "transform-logical-assignment-operators","transform-optional-catch-binding",
+                        "transform-class-properties","transform-private-methods","transform-private-property-in-object"]
+                }).code;
+                Script(code);
+                // Inline insertion preserves top-level lexical bindings and
+                // finishes before the engine receives the original load event.
+                const replacement = document.createElement("script");
+                Object.defineProperty(replacement,"src",{value:url.href});
+                replacement.text = code + "\n//# sourceURL=" + url.href;
+                document.head.appendChild(replacement);
+                replacement.remove();
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            } catch (_) { /* Keep the original error and file position. */ }
+        },true);
+    }
     // The Windows user agent selects desktop audio formats but also changes
     // Pixi's mobile renderer preference. Restore the Android default before
     // the game creates its renderer. Do not replace canvas.getContext.
@@ -256,6 +315,36 @@
     };
     window.addEventListener("touchstart", resume, true);
     window.addEventListener("mousedown", resume, true);
+    // RPG Maker's document touch handlers cancel the browser's native click,
+    // caret and focus. Keep these gestures inside the HTML menu instead.
+    if (typeof MutationObserver !== "undefined") {
+        const insideMenu = e => e.target && e.target.closest && e.target.closest("#cheat-root");
+        for (const name of ["touchstart","touchmove","touchend","touchcancel"]) {
+            window.addEventListener(name, e => {
+                if (insideMenu(e)) e.stopPropagation();
+            }, {capture:true,passive:true});
+        }
+        const watchMenu = () => {
+            let root, open = false;
+            const sync = () => {
+                const next = document.getElementById("cheat-root");
+                if (root !== next) {
+                    menu.disconnect();
+                    root = next;
+                    if (root) menu.observe(root,{childList:true});
+                }
+                const visible = !!(root && root.querySelector(".cheat-window"));
+                if (visible !== open) {
+                    open = visible;
+                    if (bridge.menuVisible) bridge.menuVisible(open);
+                }
+            };
+            const menu = new MutationObserver(sync);
+            new MutationObserver(sync).observe(document.body,{childList:true});
+            sync();
+        };
+        document.addEventListener("DOMContentLoaded",watchMenu,{once:true});
+    }
     window.addEventListener("keydown", resume, true);
     // Only repair known malformed parameter shapes, in memory and before
     // PluginManager.setup consumes them. Do not change the global JSON parser.

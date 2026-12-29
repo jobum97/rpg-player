@@ -74,6 +74,11 @@ final class GameClient extends WebViewClient {
             path = game.resourcePath(path);
             String key = Paths.key(path);
             if (request.isForMainFrame() && !key.equals("index.html")) return error(403, "Forbidden", headers);
+            if (key.equals("__pocket__/babel.min.js")) {
+                InputStream data = "HEAD".equals(request.getMethod()) ? new ByteArrayInputStream(new byte[0])
+                    : owner.getAssets().open("babel/babel.min.js");
+                return new WebResourceResponse("application/javascript","UTF-8",200,"OK",headers,data);
+            }
             File local = saves.existing(path);
             if (local != null && local.isDirectory() && !Saves.isSave(path)) local = null;
             GameTree.Entry entry = local == null ? game.webResource(path) : null;

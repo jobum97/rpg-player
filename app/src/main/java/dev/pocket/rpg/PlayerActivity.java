@@ -20,6 +20,7 @@ public final class PlayerActivity extends Ui {
     private SharedPreferences prefs;
     private String id, title;
     private boolean desktop;
+    private boolean menuOpen;
     private final ArrayDeque<String> messages = new ArrayDeque<>();
     private View pad, keys;
     private MouseControls mouse;
@@ -91,8 +92,9 @@ public final class PlayerActivity extends Ui {
             s.setUserAgentString(ua.replace(" Mobile", ""));
         }
         String host = "g-" + id + ".invalid";
-        web.addJavascriptInterface(new GameBridge(game, saves, desktop,
-            prefs.getBoolean("desktopGraphics",false), () -> runOnUiThread(this::finish)), "PocketHost");
+        GameBridge bridge = new GameBridge(game, saves, desktop,
+            prefs.getBoolean("desktopGraphics",false), () -> runOnUiThread(this::finish));
+        web.addJavascriptInterface(bridge, "PocketHost");
         web.setWebViewClient(new GameClient(this, game, saves, host, runtime));
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
@@ -136,6 +138,13 @@ public final class PlayerActivity extends Ui {
         menu.setPadding(0,0,0,0);
         overlay(menu, 48, 48, Gravity.TOP | Gravity.END);
         mouse = new MouseControls(this,prefs,this::js);
+        mouse.setNativeMenu(bridge::menuOpen);
+        bridge.onMenuChanged(() -> runOnUiThread(() -> {
+            if (web == null || isFinishing() || isDestroyed()) return;
+            menuOpen = bridge.menuOpen();
+            if (menuOpen) release();
+            syncControls();
+        }));
         overlay(mouse.bar,226,46,Gravity.TOP | Gravity.START);
         web.setOnTouchListener(mouse);
         web.loadUrl("https://" + host + "/index.html");
@@ -188,7 +197,7 @@ public final class PlayerActivity extends Ui {
         int visibility = prefs.getBoolean("pad", true) ? View.VISIBLE : View.GONE;
         float alpha = prefs.getBoolean("dim", false) ? 0.35f : 0.76f;
         for (View v : new View[]{pad, keys}) {
-            v.setVisibility(visibility);
+            v.setVisibility(menuOpen && v == pad ? View.GONE : visibility);
             v.setAlpha(alpha);
         }
     }
