@@ -5,10 +5,15 @@ const path = require("node:path");
 module.exports = function identify(root) {
     const games = {MV: [], MZ: []};
     const read = p => fs.readFileSync(p, "utf8");
-    for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        for (const part of ["", "www"]) {
+    const entries = fs.readdirSync(root, {withFileTypes:true}).filter(e=>e.isDirectory() && !e.isSymbolicLink());
+    const seen = new Set();
+    // Append NW.js package directories after older layouts to retain saved test IDs.
+    for (const layouts of [["", "www"], ["package.nw","package.nw/www"]]) {
+        for (const entry of entries) for (const part of layouts) {
+            if (part.startsWith("package.nw") && seen.has(entry.name)) break;
             const folder = path.resolve(root, entry.name, part);
+            if (part && (!fs.existsSync(folder) || !fs.lstatSync(folder).isDirectory() ||
+                    path.relative(folder,fs.realpathSync(folder))!=="")) continue;
             for (const [type, engine] of [["MV", "rpg"], ["MZ", "rmmz"]]) {
                 const core = "js/" + engine + "_core.js";
                 if (![core, "index.html", "js/" + engine + "_managers.js", "js/main.js", "js/plugins.js", "data/System.json"]
@@ -19,7 +24,8 @@ module.exports = function identify(root) {
                 if (!new RegExp("RPGMAKER_NAME\\s*=\\s*['\"]" + type + "['\"]").test(src)) continue;
                 const version = src.match(/RPGMAKER_VERSION\s*=\s*['"]([\d.]+)/)?.[1];
                 const count = (read(path.join(folder, "js/plugins.js")).match(/"status"\s*:\s*true/g) || []).length;
-                games[type].push({folder, container:part === "www", version, count, type, id:type + (games[type].length+1)});
+                games[type].push({folder, container:path.basename(part)==="www", version, count, type, id:type + (games[type].length+1)});
+                seen.add(entry.name);
                 break;
             }
         }

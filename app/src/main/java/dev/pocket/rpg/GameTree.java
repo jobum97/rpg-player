@@ -51,6 +51,33 @@ final class GameTree {
         selected = id.equals(root.id) || !"www".equalsIgnoreCase(root.name) ? root : queryEntry(id);
     }
 
+    static final class Project {
+        final GameTree files;
+        final String engine;
+        Project(GameTree files, String engine) {
+            this.files = files;
+            this.engine = engine;
+        }
+    }
+
+    // Game.exe is a launcher shared by many engines. Identify only known RPG
+    // Maker layouts inside the selected tree, without opening an executable.
+    Project detectProject() throws IOException {
+        String direct = engine();
+        if (direct != null) return new Project(this,direct);
+        for (String path : new String[]{"www","package.nw","package.nw/www"}) {
+            Entry child = find(path);
+            if (child == null || !child.dir) continue;
+            GameTree nested = new GameTree(resolver,tree,child.id);
+            String type = nested.engine();
+            if (type != null) return new Project(nested,type);
+        }
+        Entry pkg = find("package.nw");
+        if (pkg != null && !pkg.dir)
+            throw new IOException("package.nw가 파일입니다. 압축을 푼 뒤 index.html이 있는 폴더를 선택하세요.");
+        throw new IOException("MV·MZ 게임을 찾지 못했습니다. index.html, js, data가 있는 폴더나 www 또는 package.nw를 포함한 폴더를 선택하세요.");
+    }
+
     private Entry queryEntry(String id) throws IOException {
         try (Cursor c = resolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, id), COLUMNS, null, null, null)) {
             if (c == null || !c.moveToFirst()) throw new FileNotFoundException("폴더에 접근할 수 없습니다.");
@@ -80,9 +107,11 @@ final class GameTree {
     String resourcePath(String path) throws IOException {
         String safe = Paths.clean(path);
         String key = Paths.key(safe);
-        if ((key.equals("www") || key.startsWith("www/")) &&
-                "www".equalsIgnoreCase(root.name) && !children(root).containsKey("www")) {
-            return safe.length() == 3 ? "" : safe.substring(4);
+        String prefix = Paths.key(root.name);
+        if ((prefix.equals("www") || prefix.equals("package.nw")) &&
+                (key.equals(prefix) || key.startsWith(prefix+"/")) &&
+                !children(root).containsKey(prefix)) {
+            return safe.length() == prefix.length() ? "" : safe.substring(prefix.length()+1);
         }
         return safe;
     }

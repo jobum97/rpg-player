@@ -61,6 +61,11 @@ for (const [desktop,pcGraphics,expected] of [[false,false,2],[true,false,1],[tru
 }
 context.window = context;
 vm.runInNewContext(runtime, context);
+assert.equal(typeof context.module,"undefined");
+assert.equal(typeof context.require.main,"undefined");
+assert.equal(context.process.mainModule.filename,"/index.html");
+assert.equal(vm.runInNewContext("typeof require.main !== 'undefined' && require.main === module",context),false);
+assert.equal(vm.runInNewContext("typeof module !== 'undefined' && !!module.exports",context),false);
 context.PIXI = {settings:{PREFER_ENV:2},ENV:{WEBGL:1,WEBGL2:2}};
 script("libs/other.js");
 assert.equal(context.PIXI.settings.PREFER_ENV,2);
@@ -277,6 +282,31 @@ context.LZString = {
 ready({target:{tagName:"SCRIPT"}});
 assert.equal(context.LZString.compressToBase64(payload),expected);
 assert.throws(() => context.LZString.compressToBase64("bad"), /verification failed/);
+{
+    const load = [];
+    const web = {
+        btoa, URL, TextEncoder, TextDecoder,
+        PocketHost:{desktop:()=>false}, addEventListener(){},
+        document:{addEventListener(kind,fn){if (kind==="load") load.push(fn);}},
+        LZString:{
+            _keyStr:context.LZString._keyStr,
+            compressToBase64:value=>value==="valid" ? "AAAA" : expected.slice(0,-2)+"=",
+            compress:()=>compressed,
+            decompressFromBase64:str=>str===expected ? payload : null
+        }
+    };
+    web.window=web;
+    vm.runInNewContext(runtime,web);
+    const loaded = ()=>load.forEach(fn=>fn({target:{tagName:"SCRIPT",src:"https://test.invalid/js/libs/lz-string.js"}}));
+    loaded();
+    const repaired=web.LZString.compressToBase64;
+    loaded();
+    assert.equal(web.LZString.compressToBase64,repaired);
+    assert.equal(repaired(payload),expected);
+    assert.equal(repaired("valid"),"AAAA");
+    assert.throws(()=>repaired("different"), /verification failed/);
+    assert.equal(typeof web.require,"undefined");
+}
 assert.equal(context.require("path").relative("/Data/System","/data/lang/ko.json"),"../lang/ko.json");
 assert.equal(context.require("os").platform(),"win32");
 assert.equal(context.require("os").arch(),context.process.arch);

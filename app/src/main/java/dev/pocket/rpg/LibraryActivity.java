@@ -74,7 +74,7 @@ public final class LibraryActivity extends Ui {
             info.setBackground(shape(PANEL, 20));
             info.setPadding(dp(20), dp(20), dp(20), dp(22));
             add(info, label("처음 시작하기", 19, INK, true), 0);
-            TextView help = label("1   휴대폰에 게임 압축을 풀어 주세요.\n\n2   index.html 또는 www가 있는 게임 폴더를 선택하세요.\n\n3   게임을 눌러 실행하세요. 플레이 중 ☰에서 조작과 화면을 설정할 수 있어요.", 15, DIM, false);
+            TextView help = label("1   휴대폰에 게임 압축을 풀어 주세요.\n\n2   index.html, www 또는 package.nw가 있는 게임 폴더를 선택하세요.\n\n3   게임을 눌러 실행하세요. 플레이 중 ☰에서 조작과 화면을 설정할 수 있어요.", 15, DIM, false);
             help.setLineSpacing(dp(4), 1);
             add(info, help, 18);
             add(content, info, 26);
@@ -177,17 +177,11 @@ public final class LibraryActivity extends Ui {
     private void register(Uri tree) throws Exception {
         ContentResolver cr = getContentResolver();
         cr.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        GameTree game = new GameTree(cr, tree, null);
-        String name = game.root.name;
-        String engine = game.engine();
-        if (engine == null) {
-            GameTree.Entry www = game.find("www");
-            if (www != null && www.dir) {
-                game = new GameTree(cr, tree, www.id);
-                engine = game.engine();
-            }
-        }
-        if (engine == null) throw new IOException("MV·MZ 실행 파일을 확인할 수 없습니다. index.html, js, data가 있는 게임 폴더를 선택하세요.");
+        GameTree folder = new GameTree(cr, tree, null);
+        GameTree.Project project = folder.detectProject();
+        GameTree game = project.files;
+        String name = folder.root.name;
+        String engine = project.engine;
         String id = UUID.nameUUIDFromBytes((tree.getAuthority() + "/" + game.root.id).getBytes(StandardCharsets.UTF_8)).toString();
         new Saves(getFilesDir(), id).seed(game);
         try {

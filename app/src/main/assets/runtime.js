@@ -484,6 +484,41 @@
             };
         };
     }, true);
+    function base64(bytes) {
+        let result = "";
+        for (let i = 0; i < bytes.length; i += 16384)
+            result += String.fromCharCode(...bytes.subarray(i, i + 16384));
+        return btoa(result);
+    }
+    // Older MV LZString builds encode compressed UTF-16 code units as big-endian
+    // bytes. Some WebViews drop a character just before the final padding.
+    const checked = new WeakSet();
+    function guardLegacySaves() {
+        const lz = window.LZString;
+        if (!lz || lz._keyStr !== "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=" ||
+            typeof lz.compressToBase64 !== "function" || checked.has(lz)) return;
+        checked.add(lz);
+        const encode = lz.compressToBase64;
+        lz.compressToBase64 = function(value) {
+            const out = encode.call(this, value);
+            if (typeof out !== "string" || out.length % 4 === 0) return out;
+            const raw = lz.compress(value);
+            const bytes = new Uint8Array(raw.length * 2);
+            for (let i = 0; i < raw.length; i++) {
+                const unit = raw.charCodeAt(i);
+                bytes[i * 2] = unit >>> 8;
+                bytes[i * 2 + 1] = unit & 255;
+            }
+            const recovered = base64(bytes);
+            if (lz.decompressFromBase64(recovered) !== value) throw new Error("MV save verification failed");
+            return recovered;
+        };
+    }
+    document.addEventListener("load", e => {
+        if (e.target.tagName === "SCRIPT") guardLegacySaves();
+    }, true);
+    window.addEventListener("load", guardLegacySaves);
+
     if (!bridge.desktop()) return;
 
     // Some PC plugins save a slot without calling Game_System.onBeforeSave.
@@ -550,40 +585,6 @@
     };
     path.posix = path;
     const encoding = opt => typeof opt === "string" ? opt : opt && opt.encoding;
-    function base64(bytes) {
-        let result = "";
-        for (let i = 0; i < bytes.length; i += 16384)
-            result += String.fromCharCode(...bytes.subarray(i, i + 16384));
-        return btoa(result);
-    }
-    // Older MV LZString builds encode compressed UTF-16 code units as big-endian
-    // bytes. Some WebViews drop a character just before the final padding.
-    const checked = new WeakSet();
-    function guardLegacySaves() {
-        const lz = window.LZString;
-        if (!lz || lz._keyStr !== "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=" ||
-            typeof lz.compressToBase64 !== "function" || checked.has(lz)) return;
-        checked.add(lz);
-        const encode = lz.compressToBase64;
-        lz.compressToBase64 = function(value) {
-            const out = encode.call(this, value);
-            if (typeof out !== "string" || out.length % 4 === 0) return out;
-            const raw = lz.compress(value);
-            const bytes = new Uint8Array(raw.length * 2);
-            for (let i = 0; i < raw.length; i++) {
-                const unit = raw.charCodeAt(i);
-                bytes[i * 2] = unit >>> 8;
-                bytes[i * 2 + 1] = unit & 255;
-            }
-            const recovered = base64(bytes);
-            if (lz.decompressFromBase64(recovered) !== value) throw new Error("MV save verification failed");
-            return recovered;
-        };
-    }
-    document.addEventListener("load", e => {
-        if (e.target.tagName === "SCRIPT") guardLegacySaves();
-    }, true);
-    window.addEventListener("load", guardLegacySaves);
     class Bytes extends Uint8Array {
         constructor(data, offset, length) {
             if (typeof data === "string") return Bytes.from(data, offset);
@@ -811,7 +812,8 @@
         if (name.endsWith(".json")) return JSON.parse(fs.readFileSync(name, "utf8"));
         throw Object.assign(new Error("Unsupported module: " + name), {code: "MODULE_NOT_FOUND"});
     }
-    require.main = process.mainModule;
-    window.module = {exports: {}, filename: "/index.html", require};
+    // A browser entry point has neither a CommonJS module nor a Node CLI
+    // main script. Defining just require.main makes Text2Frame try to compare
+    // it with a nonexistent module. NW path users still get process.mainModule.
     Object.assign(window, {process, require, nw, global: window, Buffer: Bytes, __dirname: "/", __filename: "/index.html"});
 })();

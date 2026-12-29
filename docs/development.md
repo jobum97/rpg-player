@@ -21,6 +21,10 @@ JDK 17 또는 21, Android SDK 35와 빌드 도구가 필요합니다. Android St
 
 ## 호환 처리
 
+게임 폴더를 등록하면 선택한 위치, `www`, `package.nw`, `package.nw/www` 순서로 검사합니다. `Game.exe`의 유무와 관계없이 실행 스크립트와 엔진 코드를 대조합니다. 압축 파일 형태의 `package.nw`는 직접 열 수 없습니다. 원본 경로가 같은 경우 직접 선택한 폴더와 상위 폴더에서 찾은 게임은 같은 저장 위치를 사용합니다.
+
+HTML에서 실행하는 일반 스크립트에는 CommonJS 전용 `module`과 명령줄 실행을 나타내는 `require.main`을 만들지 않습니다. 브라우저와 Node.js를 모두 지원하는 플러그인은 게임의 PluginManager가 지정한 순서대로 실행됩니다. 윈도우 호환 모드의 전역 `require`와 경로 조회용 `process.mainModule.filename`은 유지됩니다.
+
 `index.html`, `js/main.js`, `data/System.json`, MV의 `rpg_core.js`·`rpg_managers.js` 또는 MZ의 `rmmz_core.js`·`rmmz_managers.js`가 필요합니다. 실행 스크립트에서 실제로 참조하는 코어와 RPGMAKER_NAME을 함께 확인합니다. 엔진 파일이 개조되거나 묶여 있으면 감지가 실패할 수 있습니다.
 
 게임별 가상 HTTPS 주소로 리소스를 읽습니다. 파일명 대소문자, 유니코드 정규화, URL 인코딩, `www` 기준 경로, 동영상 바이트 범위 요청을 처리합니다. 윈도우 호환 모드에서 일반적인 `fs`, `path`, `process`, `Buffer`, `nw.gui`, `os`, `util` 호출 일부를 제공합니다. 리소스는 원본에서 스트리밍합니다. 플러그인의 파일 브리지는 스트림 API를 포함해 파일당 32 MiB로 제한됩니다.
@@ -57,6 +61,9 @@ node tests/engines.cjs "D:\Games" 11 --parallel --web-mode --tap --reopen --diag
 
 ## Android에서 검사
 
+- 배포용 앱과 분리하려면 Gradle에 `-PisolatedPlayerTests`를 지정하세요. 이때만 디버그 앱은 `dev.pocket.rpg.probe`, 테스트 실행 대상은 `dev.pocket.rpg.probe.test/dev.pocket.rpg.DeviceChecks`입니다.
+- 로컬 MZ 게임의 `package.nw` 폴더에 표준 세이브가 있다면 환경 변수 `POCKET_MZ_PACKAGE`를 해당 게임의 상위 실행 폴더로 설정하고 `:app:testReleaseUnitTest --rerun-tasks`를 실행할 수 있습니다. 선택한 경로에서 직접 등록과 하위 폴더 자동 인식을 비교하고 테스트용 임시 저장소에서 세이브 복사와 다시 가져오기를 검사합니다. 환경 변수가 없으면 해당 통합 검사만 건너뜁니다.
+
 `python tests/prepare-probes.py "D:\Games"`는 로컬 게임의 코어와 필수 라이브러리로 기기용 최소 검사 폴더 두 개를 `.local/probes`에 만듭니다. 기기에 복사해 앱에서 각각 등록하면 저장과 대소문자 처리를 확인할 수 있습니다. 첫 실행에서 PASS NEW, 재실행에서 PASS REOPEN이 표시되어야 합니다. 로컬 검사 폴더, SDK, 서명 키와 빌드 결과는 Git에서 제외됩니다.
 
 ### 에뮬레이터에서 실제 게임 저장 검사
@@ -76,6 +83,21 @@ adb -s emulator-5554 shell am instrument -w -e pick yes -e fixture CheckMV1 dev.
 3. 시스템 폴더 선택창에서 시험 폴더명을 확인하고 해당 폴더만 선택합니다. 이미 등록한 시험 폴더는 `-e pick yes`를 생략합니다. 등록 후 타이틀에서 가상 Enter 버튼의 누름·해제, 맵 진입, 1번 슬롯 저장, 플레이어 화면 종료와 재실행, 새 WebView에서 저장 데이터 복원을 검사합니다.
 4. 출력의 `PASS saved map loaded in fresh WebView`를 확인합니다. 1번 슬롯이 이미 있으면 덮어쓰지 않고 중단합니다. 재시험할 때는 새 번호로 깨끗한 폴더를 사용하세요. 저장·불러오기는 엔진의 DataManager를 직접 호출하므로 별도 저장 메뉴의 조작은 검사 범위에 포함되지 않습니다.
 5. 이전 빌드에서 만든 1번 슬롯을 최신 빌드에서 확인하려면 같은 서명으로 APK를 업데이트하고 기존 폴더를 그대로 둔 채 `-e pick yes` 대신 `-e resume yes`로 실행합니다. 기존 슬롯을 불러온 후 맵이 실제로 시작되는지 확인합니다.
+
+### MZ의 package.nw와 DCP 플러그인 검사
+
+로컬 컬렉션에서 대상 게임의 ID를 확인한 후 아래의 `MZ73`을 해당 ID로 바꾸세요. `--stage-launch`는 한 게임에서 시작과 저장 검사 중 읽은 리소스를 `.local/launch-probes`로 복사합니다. 세이브와 실행 파일은 제외하며 기존 검사 폴더를 덮어쓰지 않습니다. 게임 전체를 진행하는 용도로는 사용할 수 없습니다. 복사본을 배포하지 마세요.
+
+```powershell
+node tests/engines.cjs "D:\Games" --all --ids=MZ73 --plugin-check --controls --map-controls --tap --reopen --stage-launch
+.\gradlew.bat -PisolatedPlayerTests :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s emulator-5554 install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s emulator-5554 push .local/launch-probes/CheckMZ73 /sdcard/Download/
+adb -s emulator-5554 shell am instrument -w -e pick yes -e fixture CheckMZ73 -e dcp yes dev.pocket.rpg.probe.test/dev.pocket.rpg.DeviceChecks
+```
+
+일회용 에뮬레이터의 폴더 선택창에서 `CheckMZ73`만 허용하세요. 이 검사는 선택한 폴더 안의 `package.nw` 인식과 DCP 세 모듈의 함수 등록, 맵 진입과 저장 후 재실행을 확인합니다. `-PisolatedPlayerTests`는 디버그 앱에 별도 패키지 이름을 부여합니다.
 
 ### 에뮬레이터 웹 저장 검사
 

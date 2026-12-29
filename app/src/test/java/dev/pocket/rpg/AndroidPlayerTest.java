@@ -276,6 +276,90 @@ public class AndroidPlayerTest {
         assertNull(tree.engine());
     }
 
+    private void mzPackage(String prefix) throws IOException {
+        put(prefix+"index.html","<script src='js/main.js'></script>");
+        put(prefix+"js/main.js","load('js/rmmz_core.js')");
+        put(prefix+"js/rmmz_core.js","Utils.RPGMAKER_NAME = 'MZ';");
+        put(prefix+"js/rmmz_managers.js","/* MZ */");
+        put(prefix+"data/System.json","{}");
+        put(prefix+"save/file1.rmmzsave","slot");
+    }
+
+    @Test public void findsMzPackageAndKeepsItsOwnSaveAndWww() throws Exception {
+        put("js/main.js","/* no engine at launcher */");
+        put("Game.exe","launcher");
+        mzPackage("package.nw/");
+        put("package.nw/www/options.json","{}");
+        GameTree.Project selected = tree.detectProject();
+        assertEquals("MZ",selected.engine);
+        assertEquals("game/package.nw",selected.files.root.id);
+        assertEquals("game/package.nw/save",selected.files.saveSource().id);
+        assertEquals("data/System.json",selected.files.resourcePath("PACKAGE.NW/data/System.json"));
+        assertEquals("www/options.json",selected.files.resourcePath("www/options.json"));
+        assertNull(selected.files.resource("Game.exe"));
+        saves.seed(selected.files);
+        assertEquals("slot",new String(Files.readAllBytes(saves.file("save/file1.rmmzsave").toPath()),StandardCharsets.UTF_8));
+        assertEquals(selected.files.root.id,new GameTree(RuntimeEnvironment.getApplication().getContentResolver(),
+            DocumentsContract.buildTreeDocumentUri("dev.pocket.provider","game/package.nw"),null).detectProject().files.root.id);
+    }
+
+    @Test public void packageWithWwwDoesNotRequireLauncher() throws Exception {
+        put("js/main.js","/* no engine */");
+        mzPackage("PACKAGE.NW/www/");
+        assertEquals("game/PACKAGE.NW/www",tree.detectProject().files.root.id);
+    }
+
+    @Test public void executableAndPackageNamesAloneDoNotIdentifyAnEngine() throws Exception {
+        put("js/main.js","/* no engine */");
+        put("Game.exe","launcher");
+        put("package.nw/index.html","<html></html>");
+        assertThrows(IOException.class,tree::detectProject);
+    }
+
+    @Test public void directProjectWinsOverNestedPackage() throws Exception {
+        mzPackage("package.nw/");
+        assertEquals("game",tree.detectProject().files.root.id);
+    }
+
+    // Optional read-only integration run against a locally owned package.
+    @Test public void importLocalMzPackage() throws Exception {
+        String path = System.getenv("POCKET_MZ_PACKAGE");
+        Assume.assumeTrue(path != null && !path.isEmpty());
+        File outer = new File(path).getCanonicalFile();
+        File pkg = new File(outer,"package.nw");
+        assertTrue(pkg.isDirectory() && !Files.isSymbolicLink(pkg.toPath()));
+        Context context = RuntimeEnvironment.getApplication();
+        Provider provider = new Provider();
+        provider.base = outer.getParentFile();
+        ProviderInfo info = new ProviderInfo();
+        info.authority = "dev.pocket.packagefixture";
+        provider.attachInfo(context,info);
+        ShadowContentResolver.registerProviderInternal(info.authority,provider);
+        Uri treeUri = DocumentsContract.buildTreeDocumentUri(info.authority,outer.getName());
+        GameTree.Project project = new GameTree(context.getContentResolver(),treeUri,null).detectProject();
+        assertEquals("MZ",project.engine);
+        assertEquals("package.nw",project.files.root.name);
+        Uri directUri = DocumentsContract.buildTreeDocumentUri(info.authority,outer.getName()+"/package.nw");
+        GameTree.Project direct = new GameTree(context.getContentResolver(),directUri,null).detectProject();
+        assertEquals(project.files.root.id,direct.files.root.id);
+        assertEquals(project.engine,direct.engine);
+        assertEquals(project.files.saveSource().id,direct.files.saveSource().id);
+        assertEquals(project.files.find("index.html").id,direct.files.find("index.html").id);
+        assertNull(direct.files.resource("Game.exe"));
+        saves.seed(project.files);
+        GameTree reopened = new GameTree(context.getContentResolver(),treeUri,project.files.root.id);
+        assertEquals("MZ",reopened.engine());
+        saves.importSource(reopened,project.engine);
+        int count = 0;
+        for (File file : Objects.requireNonNull(new File(pkg,"save").listFiles())) {
+            if (!file.getName().matches("(?i)file[0-9]+[.]rmmzsave")) continue;
+            assertArrayEquals(Files.readAllBytes(file.toPath()),
+                    Files.readAllBytes(saves.file("save/"+file.getName()).toPath()));
+            count++;
+        }
+        assertTrue(count>0);
+    }
+
     @Test public void saveIsolationAndBackup() throws Exception {
         saves.seed(tree);
         GameBridge bridge = new GameBridge(tree,saves,true,()->{});

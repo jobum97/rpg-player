@@ -70,6 +70,9 @@ public final class DeviceChecks extends Instrumentation {
                         && record.getString("engine").equals(fixture.substring(5,7))) game = record;
             }
             if (game == null) throw new AssertionError("Register the specified fixture in Pocket RPG first");
+            if (dcp() && (!"MZ".equals(game.getString("engine")) ||
+                    !game.getString("root").endsWith("/package.nw")))
+                throw new AssertionError("Expected an MZ package.nw directory under the selected tree");
             Intent open = new Intent(context,PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra("game",game.toString());
             report(fixture + " WebView " + WebView.getCurrentWebViewPackage().versionName);
@@ -199,6 +202,9 @@ public final class DeviceChecks extends Instrumentation {
             String state = eval("window.__storageCheck || 'loading'");
             if ("\"ready\"".equals(state)) {
                 check("!StorageManager.isLocalMode() && !PocketHost.desktop()");
+                int slot = Integer.parseInt(args.getString("slot","1"));
+                check("window.__selectSlot(" + slot + ")");
+                report("Index check " + eval("window.__indexState()"));
                 return;
             }
             if (state.startsWith("\"FAIL ")) throw new AssertionError(state);
@@ -232,9 +238,15 @@ public final class DeviceChecks extends Instrumentation {
         activity = startActivitySync(new Intent(open));
         awaitScene("Scene_Title");
         check("StorageManager.isLocalMode() && !!Graphics._canvas && Graphics._canvas.width>0");
+        if (dcp()) {
+            check("!!window.DCP && ['validateSaveState','generateFloor','canEscapeBattle'].every(function(k){" +
+                "return typeof DCP[k]==='function';})");
+            report("DCP browser plugins ready");
+        }
         report("Title ready");
         report("Renderer " + eval("[Utils.RPGMAKER_NAME,!!Graphics._app,!!Graphics._effekseer].join('/')"));
     }
+    private boolean dcp() { return "yes".equals(args.getString("dcp")); }
     private void close() {
         if (activity == null) return;
         runOnMainSync(activity::finish);
@@ -330,6 +342,12 @@ public final class DeviceChecks extends Instrumentation {
                 "window.PIXI && PIXI.settings && PIXI.settings.PREFER_ENV,typeof WebGLRenderingContext," +
                 "performance.getEntriesByType('resource').length].join('/');" +
                 "var ready=sm._sceneStarted || (s.isStarted && s.isStarted());" +
+                (dcp() ?
+                "if(ready && !sm.isSceneChanging() && !s.isBusy() && !window.__volumeKey && " +
+                "s.constructor.name==='Scene_VolumeCheck' && s._dcpPanelWindow && Array.isArray(s._dcpRows)){" +
+                "var p=s._dcpPanelWindow,k=p._dcpFocusIdx!==s._dcpRows.length?40:p._dcpBottomAction==='reset'?39:13;" +
+                "window.__volumeKey=k;pocketTouchKey(k,true);pocketTouchKey(k,false);" +
+                "setTimeout(function(){window.__volumeKey=0;},700);}" : "") +
                 "return ready && s instanceof " + scene + " && !sm.isSceneChanging() && !s.isBusy() ?" +
                 "'ready':[s.constructor.name,!!ready,!!sm._stopped,!!window.$dataSystem," +
                 "performance.getEntriesByType('resource').length].join('/');})()");

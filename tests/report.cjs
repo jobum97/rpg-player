@@ -1,9 +1,9 @@
-// Usage: node tests/report.cjs [--controls|--plugins|--web-mode] full.log [retest.log ...]
+// Usage: node tests/report.cjs [--controls|--plugins|--web-mode|--modules] full.log [retest.log ...]
 // Keep both the full-run and follow-up results. Do not emit any game text.
 const fs = require("node:fs");
 const path = require("node:path");
 const logs = process.argv.slice(2);
-const sample = ["--controls","--plugins","--web-mode"].includes(logs[0]) ? logs.shift().slice(2) : "";
+const sample = ["--controls","--plugins","--web-mode","--modules"].includes(logs[0]) ? logs.shift().slice(2) : "";
 if (!logs.length) throw new Error("Supply an --all --roundtrip log first.");
 function readLog(file) {
     const data = fs.readFileSync(file);

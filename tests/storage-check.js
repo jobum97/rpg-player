@@ -14,7 +14,27 @@
             await new Promise(resolve=>setTimeout(resolve,50));
         if (!Array.isArray(dm._globalInfo)) throw Error("No save index");
     }
-    const slot = 1, key = mv ? slot : dm.makeSavename(slot);
+    let slot = 1, key = mv ? slot : dm.makeSavename(slot);
+    window.__selectSlot = n=>{
+        if (!Number.isInteger(n) || n<1 || n>20) return false;
+        slot = n;
+        key = mv ? n : dm.makeSavename(n);
+        return true;
+    };
+    // Report only the format of the synthetic index, never its contents.
+    window.__indexState = ()=>{
+        if (!mv) return "MZ";
+        const raw = localStorage.getItem(sm.webStorageKey(0));
+        const flags = {index:!!raw, padding:raw && raw.length%4, full:dm.makeSavefileInfo().title===$dataSystem.gameTitle};
+        if (raw) {
+            try {
+                const meta = JSON.parse(sm.load(0));
+                flags.valid = Array.isArray(meta);
+                flags.listed = !!(meta && meta[slot]);
+            } catch { flags.valid=false; }
+        }
+        return JSON.stringify(flags);
+    };
     let loaded, next;
     const data = revision=>({revision, marker:"테스트 保存 🎲", items:Array.from({length:4096},(_,i)=>i*revision)});
     dm.makeSaveContents = ()=>next;
@@ -29,7 +49,8 @@
     window.__readSlot = async revision=>{
         if (!await sm.exists(key)) throw Error("Missing slot");
         const info = mv ? dm.loadSavefileInfo(slot) : dm.savefileInfo(slot);
-        if (!info || info.title!==$dataSystem.gameTitle) throw Error("Index/title mismatch");
+        if (!info) throw Error("Missing index entry");
+        if (info.title!==$dataSystem.gameTitle) throw Error("Index title mismatch");
         if (mv && !dm.isThisGameFile(slot)) throw Error("Game rejected the slot");
         if (await dm.loadGame(slot)===false) throw Error("Load failed");
         return JSON.stringify(loaded)===JSON.stringify(data(revision));

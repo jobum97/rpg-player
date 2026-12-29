@@ -12,9 +12,17 @@ android {
         applicationId 'dev.pocket.rpg'
         minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '0.2.7'
+        versionCode 11
+        versionName '0.2.9'
         testInstrumentationRunner 'dev.pocket.rpg.DeviceChecks'
+    }
+    buildTypes {
+        debug {
+            // Test the same code beside a signed release without touching its saves.
+            if (providers.gradleProperty('isolatedPlayerTests').isPresent()) {
+                applicationIdSuffix '.probe'
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

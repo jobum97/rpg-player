@@ -9,6 +9,31 @@ if (!root) throw new Error("node tests/engines.cjs <collection> [per-engine]");
 const runtime = fs.readFileSync(path.join(__dirname, "../app/src/main/assets/runtime.js"), "utf8");
 const games = require("./collection.cjs")(root);
 const read = p => fs.readFileSync(p,"utf8");
+// Keep local emulator copies small. Only stage the resources actually served
+// on a successful launch from this verified engine. Never include PC saves.
+function stageLaunch(game, files) {
+    const rootDir = path.resolve(__dirname,"../.local/launch-probes");
+    const dir = path.join(rootDir,"Check"+game.id);
+    const leaf = path.basename(game.folder).toLowerCase();
+    const base = ["package.nw","www"].includes(leaf) ? path.join(dir,leaf) : dir;
+    if (![...files].some(f=>/^index\.html$/i.test(path.relative(game.folder,f)))) throw Error("Missing startup file");
+    fs.mkdirSync(rootDir,{recursive:true});
+    if (path.relative(rootDir,fs.realpathSync(rootDir))!=="") throw Error("Invalid staging directory");
+    fs.mkdirSync(dir);
+    let count=0, bytes=0;
+    for (const file of files) {
+        const rel=path.relative(game.folder,file);
+        if (path.isAbsolute(rel) || rel.startsWith("..") ||
+                !/^(?:(?:js|css|data|fonts|icon|audio|movies|img|effects)[\\/]|index\.html$|package\.json$)/i.test(rel) ||
+                /(?:^|[\\/])save[\\/]|\.(?:rpgsave|rmmzsave|exe|dll)$/i.test(rel)) continue;
+        const dest = path.join(base,rel);
+        fs.mkdirSync(path.dirname(dest),{recursive:true});
+        fs.copyFileSync(file,dest,fs.constants.COPYFILE_EXCL);
+        count++;
+        bytes+=fs.statSync(dest).size;
+    }
+    console.log("Staged",game.id,count,"files",Math.ceil(bytes/1048576),"MiB");
+}
 // Read only the selected game's global index and one slot. All subsequent
 // writes are to the isolated in-memory bridge. Never print save contents.
 function pcSlot(game,slot) {
@@ -188,17 +213,27 @@ function mediaPath(root,relative) {
 async function test(browser, game, stream) {
     const {version, type, count, id} = game;
     const fromPc = process.argv.includes("--pc-save");
+    const launchFiles = process.argv.includes("--stage-launch") ? new Set() : null;
     const web = process.argv.includes("--web-mode");
     if (web && (fromPc || process.argv.includes("--simulate-effect-error") || process.argv.includes("--plugin-check")))
         throw Error("Select Windows mode for PC saves, plugin or graphics checks");
     const effectsOnly = process.argv.includes("--effects");
+    const storageOnly = process.argv.includes("--storage-probe");
+    if (storageOnly && (!web || effectsOnly)) throw Error("Use --storage-probe with --web-mode only");
     if (effectsOnly && type !== "MZ") throw new Error("Select only prepared MZ IDs");
-    const folder = effectsOnly ? path.resolve(__dirname,"../.local/effect-probes/Check" + id) : game.folder;
+    const fixture = effectsOnly ? "effect-probes" : storageOnly ? "storage-probes" : "";
+    if (launchFiles && (fromPc || fixture || !process.argv.includes("--reopen")))
+        throw Error("Use --stage-launch with --reopen on an original game");
+    const folder = fixture ? path.resolve(__dirname,"../.local",fixture,"Check" + id) : game.folder;
     const www = path.basename(folder).toLowerCase() === "www" && !fs.existsSync(path.join(folder, "www"));
+    const packageDir = path.basename(folder).toLowerCase()==="package.nw" && !fs.existsSync(path.join(folder,"package.nw"));
+    const legacy = process.argv.includes("--legacy-ua");
+    const webPlatform = legacy ? "Android 9; wv" : "Android 14; wv";
+    const webChrome = legacy ? "69.0.3497.100" : "125.0.0.0";
     const ctx = await browser.newContext({viewport: {width: 900, height: 430}, hasTouch: true,
         isMobile:web,
-        userAgent:web ? "Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/125.0.0.0 Mobile Safari/537.36" :
-            process.argv.includes("--legacy-ua") ? "Mozilla/5.0 Chrome/69.0.3497.100 Safari/537.36" : undefined,
+        userAgent:web ? "Mozilla/5.0 (Linux; "+webPlatform+") AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/"+webChrome+" Mobile Safari/537.36" :
+            legacy ? "Mozilla/5.0 Chrome/69.0.3497.100 Safari/537.36" : undefined,
         serviceWorkers: "block", acceptDownloads: false});
     const page = await ctx.newPage();
     const errors = [];
@@ -245,19 +280,22 @@ async function test(browser, game, stream) {
             const probe = !web && url.pathname === "/__fs_probe";
             let file = probe ? url.searchParams.get("name") : decodeURIComponent(url.pathname).replace(/^\/+/, "");
             if (www && !probe) file = file.replace(/^www\//i,"");
+            if (packageDir) file = file.replace(/^package\.nw(?:[\\/]|$)/i,"");
             if (!file && !probe) return await route.abort();
             const requested = path.resolve(folder, file);
             const relative = path.relative(folder, requested);
             if (relative.startsWith("..") || path.isAbsolute(relative) || relative.includes(":")) return await route.abort();
             let scope = folder;
             const first = relative.split(path.sep)[0];
-            if (!effectsOnly && game.container && /^(html|assets|resources|config|settings\.json|package\.json)$/i.test(first)
+            if (!fixture && game.container && /^(html|assets|resources|config|settings\.json|package\.json)$/i.test(first)
                     && !fs.existsSync(path.join(folder,first))) {
                 scope = path.dirname(folder);
             }
             const target = fs.realpathSync(probe ? path.join(scope,relative) : mediaPath(scope,relative));
             const rel = path.relative(scope, target);
             if (rel.startsWith("..") || path.isAbsolute(rel)) return await route.abort();
+            if (launchFiles && scope===folder && (!probe || url.searchParams.get("op")==="read") &&
+                    fs.statSync(target).isFile()) launchFiles.add(target);
             if (probe) {
                 const stat = fs.statSync(target);
                 const dir = stat.isDirectory();
@@ -309,6 +347,16 @@ async function test(browser, game, stream) {
         await page.waitForFunction(() => {
             const scene = window.SceneManager?._scene;
             if (!scene || !(SceneManager._sceneStarted || scene.isStarted?.())) return false;
+            // Some launches open a volume panel before the splash screen.
+            // Navigate to its confirmation button without changing the volume.
+            if (scene.constructor.name==="Scene_VolumeCheck" && scene._dcpPanelWindow &&
+                    Array.isArray(scene._dcpRows) && !SceneManager.isSceneChanging() && !scene.isBusy()) {
+                const panel = scene._dcpPanelWindow;
+                const key = panel._dcpFocusIdx!==scene._dcpRows.length ? 40 :
+                    panel._dcpBottomAction==="reset" ? 39 : 13;
+                pocketKey(key,true);
+                setTimeout(()=>pocketKey(key,false),130);
+            }
             if (scene.constructor.name === "Scene_SplashScreen" && !Input._currentState.ok) {
                 pocketKey(13,true);
                 setTimeout(() => pocketKey(13,false),160);
@@ -414,6 +462,20 @@ async function test(browser, game, stream) {
             console.log(id,version,"PC",original.source,"PASS");
             return true;
         }
+        if (storageOnly) {
+            for (let revision=0;revision<=2;revision++) {
+                phase = "storage revision " + revision;
+                await page.goto(origin+"/index.html",{timeout:25000,waitUntil:"domcontentloaded"});
+                await page.waitForFunction(()=>window.__storageCheck,null,{timeout:20000});
+                const state = await page.evaluate(()=>window.__storageCheck);
+                if (state!=="ready") throw Error(state);
+                if (revision && !await page.evaluate(i=>window.__readSlot(i),revision)) throw Error("Wrong slot data");
+                if (revision<2 && !await page.evaluate(i=>window.__writeSlot(i),revision+1)) throw Error("Save failed");
+                await page.goto("about:blank");
+            }
+            console.log(id,version,"web storage PASS");
+            return true;
+        }
         if (effectsOnly) {
             await page.goto(origin + "/index.html", {timeout:25000, waitUntil:"domcontentloaded"});
             await page.waitForFunction(() => /^(PASS|FAIL) /.test(window.__effectCheck),null,{timeout:30000});
@@ -428,6 +490,13 @@ async function test(browser, game, stream) {
             const checks = await page.evaluate(()=>{
                 const results = [];
                 const active = name => $plugins.find(p=>p && p.status && p.name===name);
+                if (active("DCP_Core") && active("DCP_CoreValidate") &&
+                        active("DCP_CoreDungeon") && active("DCP_CoreCombat")) {
+                    const features = ["validateSaveState","generateFloor","canEscapeBattle"];
+                    if (!features.every(name=>typeof window.DCP?.[name]==="function"))
+                        throw Error("Missing DCP browser plugin exports");
+                    results.push("DCP_CoreValidate","DCP_CoreDungeon","DCP_CoreCombat");
+                }
                 const speed = active("IncreaseSpeed");
                 if (speed) {
                     const walk = Number(speed.parameters["Walking Speed"]);
@@ -459,8 +528,8 @@ async function test(browser, game, stream) {
             checkNameBox = checks.includes("name-box");
             console.log("Plugins",id,checks.join(","));
         }
-        if (process.argv.includes("--controls")) {
-            phase = "mouse + keyboard";
+        async function checkControls(sceneName) {
+            phase = sceneName+" mouse + keyboard";
             const problem = await page.evaluate(() => {
                 const keys = [], events = [];
                 const canvas = Graphics._canvas;
@@ -477,10 +546,22 @@ async function test(browser, game, stream) {
                     pocketRelease();
                     if (keys.map(k=>k[0]).join()!=="AltLeft,Numpad7,BracketLeft,F7" ||
                         keys[1][1]!==103 || keys[1][2]!==3 || !keys[1][3]) return "extended keyboard";
+                    // F7 opens the game's manual report dialog. Use its normal
+                    // close key before inspecting mouse input on the canvas.
+                    if (document.getElementById("dcpErrorOverlay")?.dataset.mode==="manual") {
+                        pocketKey(27,true);
+                        pocketKey(27,false);
+                        if (document.getElementById("dcpErrorOverlay")) return "report dialog still open";
+                        Input.clear();
+                    }
                     TouchInput.clear();
                     pocketMouse("down",x,y,0);
                     TouchInput.update();
-                    if (!TouchInput.isPressed() || !TouchInput.isTriggered()) return "left press";
+                    if (!TouchInput.isPressed() || !TouchInput.isTriggered()) {
+                        const layers=document.elementsFromPoint(x*innerWidth,y*innerHeight);
+                        return "left press "+JSON.stringify([TouchInput.isPressed(),TouchInput.isTriggered(),
+                            layers.slice(0,6).map(node=>[node.tagName,node.id,node.className].join(".").slice(0,32))]);
+                    }
                     pocketMouse("move",x+0.04,y,0);
                     TouchInput.update();
                     if (!TouchInput.isPressed() || TouchInput.x<=Graphics.width/2) return "drag";
@@ -515,7 +596,9 @@ async function test(browser, game, stream) {
                 }
             });
             if (problem) throw Error(problem);
+            console.log("Controls",id,sceneName,"PASS");
         }
+        if (process.argv.includes("--controls")) await checkControls("entry");
         if (process.argv.includes("--tap")) {
             phase = "short tap";
             const received = await page.evaluate(async () => {
@@ -607,6 +690,7 @@ async function test(browser, game, stream) {
         await page.waitForFunction(() => SceneManager._scene instanceof Scene_Map &&
             (SceneManager._sceneStarted || SceneManager._scene.isStarted?.()) &&
             $gameMap.mapId() > 0, null, {timeout:35000, polling:200});
+        if (process.argv.includes("--map-controls")) await checkControls("map");
         if (checkNameBox) {
             // Popup plugins route this method through the owning message
             // window. Use the actual map window, never call its prototype.
@@ -685,6 +769,7 @@ async function test(browser, game, stream) {
             },savedState);
             if (result !== "ok") throw new Error(result);
         }
+        if (launchFiles) stageLaunch(game,launchFiles);
         console.log(id, version, count, "OK", failEffects ? "simulated failure " + phase : phase,
             direct ? "direct map" : "title", "messages", errors.length);
         return true;
@@ -732,6 +817,8 @@ async function test(browser, game, stream) {
     const cases = new Set(selected.filter(g => (!ids || ids.includes(g.id)) &&
         (!process.env.PLUGIN_COUNT || g.count === Number(process.env.PLUGIN_COUNT))));
     if (!cases.size) throw new Error("No MV/MZ projects found");
+    if (process.argv.includes("--stage-launch") && (cases.size!==1 || !ids || ids.length!==1))
+        throw Error("Select a single verified MV/MZ ID for the disposable test copy");
     const queue = cases.values();
     async function worker() {
         const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
